@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kamera Smart Heater</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/face_detection.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f1115; color: #e8eaed; text-align: center; padding: 16px; margin: 0; }
+    .card { background: #171a21; border-radius: 14px; padding: 16px; max-width: 480px; margin: 12px auto; }
+    video { width: 100%; border-radius: 10px; background: #000; transform: scaleX(-1); }
+    button { border: 0; border-radius: 10px; padding: 12px 18px; font-size: 15px; font-weight: 700; cursor: pointer; background: #3b82f6; color: #fff; width: 100%; margin-top: 10px; }
+    button.ok { background: #22c55e; }
+    .val { font-size: 32px; font-weight: 700; margin: 8px 0; color: #f59e0b; }
+    .sub { font-size: 13px; color: #8b93a1; }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <h2 style="margin:0 0 8px">Smart Presence Heater</h2>
+    <div class="sub" id="bleStatus">Bluetooth: Belum terhubung</div>
+    <button id="btnConnect">Hubungkan ke HEATER-ESP32</button>
+  </div>
+
+  <div class="card">
+    <video id="video" playsinline></video>
+    <div class="val" id="jarakText">Menunggu kamera...</div>
+    <div class="sub">Deteksi jarak wajah otomatis (meter)</div>
+  </div>
+
+  <script>
+    // UUID & Nama BLE sesuai protokol ESP32
+    const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const CHAR_UUID    = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+
+    let bleChar = null;
+    let lastSend = 0;
+    const videoElement = document.getElementById('video');
+    const jarakText = document.getElementById('jarakText');
+    const bleStatus = document.getElementById('bleStatus');
+    const btnConnect = document.getElementById('btnConnect');
+
+    btnConnect.addEventListener('click', async () => {
+      try {
+        bleStatus.textContent = 'Mencari HEATER-ESP32...';
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ name: 'HEATER-ESP32' }],
+          optionalServices: [SERVICE_UUID]
+        });
+
+        device.addEventListener('gattserverdisconnected', () => {
+          bleChar = null;
+          bleStatus.textContent = 'Bluetooth: Terputus';
+          btnConnect.textContent = 'Hubungkan Ulang';
+          btnConnect.classList.remove('ok');
+        });
+
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        bleChar = await service.getCharacteristic(CHAR_UUID);
+
+        bleStatus.textContent = 'Bluetooth: Terhubung ke HEATER-ESP32';
+        btnConnect.textContent = 'Terhubung';
+        btnConnect.classList.add('ok');
+      } catch (err) {
+        bleStatus.textContent = 'Gagal: ' + err.message;
+      }
+    });
+
+    async function kirimJarak(nilaiStr) {
+      const now = Date.now();
+      if (!bleChar || now - lastSend < 250) return;
+      lastSend = now;
+      try {
+        const encoder = new TextEncoder();
+        await bleChar.writeValueWithoutResponse(encoder.encode(nilaiStr));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    const faceDetection = new FaceDetection({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`
+    });
+    faceDetection.setOptions({ model: 'short', minDetectionConfidence: 0.6 });
+
+    faceDetection.onResults((results) => {
+      if (results.detections && results.detections.length > 0) {
+        const box = results.detections[0].boundingBox;
+        const estimasiMeter = Math.max(0.2, Math.min(10.0, 0.32 / box.width));
+        const teks = estimasiMeter.toFixed(2);
+        jarakText.textContent = `Jarak Wajah: ${teks} m`;
+        kirimJarak(teks);
+      } else {
+        jarakText.textContent = 'Tidak ada wajah (-1)';
+        kirimJarak('-1');
+      }
+    });
+
+    const camera = new Camera(videoElement, {
+      onFrame: async () => { await faceDetection.send({ image: videoElement }); },
+      width: 480,
+      height: 360
+    });
+    camera.start();
+  </script>
+</body>
+</html>
