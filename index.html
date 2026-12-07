@@ -74,6 +74,7 @@
     let detector = null;
     let running = false;
     let lastSend = 0;
+    let smoothDist = null; // Menyimpan nilai jarak yang sudah dihaluskan
 
     const btnBle = document.getElementById("btnBle");
     const bleBadge = document.getElementById("bleBadge");
@@ -111,7 +112,7 @@
 
     async function sendDistance(val) {
       const now = Date.now();
-      if (!rxChar || now - lastSend < 300) return;
+      if (!rxChar || now - lastSend < 400) return;
       lastSend = now;
       try {
         const data = new TextEncoder().encode(val + "\n");
@@ -124,14 +125,19 @@
       detector = new FaceDetection({
         locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`
       });
-      detector.setOptions({ model: "short", minDetectionConfidence: 0.5 });
+      detector.setOptions({ model: "short", minDetectionConfidence: 0.6 });
       detector.onResults((results) => {
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
         if (results.detections && results.detections.length > 0) {
-          const box = results.detections[0].boundingBox;
+          // Pilih wajah terbesar (operator terdekat) agar tidak lompat ke orang di belakang
+          const best = results.detections.reduce((a, b) =>
+            b.boundingBox.width > a.boundingBox.width ? b : a
+          );
+          const box = best.boundingBox;
+
           const x = (box.xCenter - box.width / 2) * canvas.width;
           const y = (box.yCenter - box.height / 2) * canvas.height;
           const w = box.width * canvas.width;
@@ -141,13 +147,17 @@
           ctx.lineWidth = 3;
           ctx.strokeRect(x, y, w, h);
 
-          // Estimasi jarak berdasarkan lebar wajah relatif (kalibrasi standar ~0.28 / box.width)
-          const dist = Math.max(0.2, Math.min(5.0, 0.28 / box.width));
-          const distStr = dist.toFixed(2);
+          // Hitung jarak mentah lalu haluskan dengan Exponential Moving Average (EMA)
+          const rawDist = Math.max(0.2, Math.min(5.0, 0.28 / box.width));
+          smoothDist = smoothDist === null ? rawDist : (smoothDist * 0.8 + rawDist * 0.2);
+
+          // Bulatkan 1 angka di belakang koma (misal 1.2 m) agar tidak bergetar
+          const distStr = smoothDist.toFixed(1);
           faceStatus.textContent = "Wajah terdeteksi";
           distText.textContent = distStr + " m";
           sendDistance(distStr);
         } else {
+          smoothDist = null;
           faceStatus.textContent = "Tidak ada wajah";
           distText.textContent = "-";
           sendDistance("-1");
@@ -184,6 +194,7 @@
 
     btnStop.addEventListener("click", () => {
       running = false;
+      smoothDist = null;
       if (stream) {
         stream.getTracks().forEach(t => t.stop());
         stream = null;
